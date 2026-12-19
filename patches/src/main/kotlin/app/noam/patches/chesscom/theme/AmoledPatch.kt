@@ -5,7 +5,9 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLa
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefForEach
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.noam.patches.chesscom.misc.settings.settingsPatch
 import app.noam.patches.chesscom.shared.Constants
@@ -24,9 +26,13 @@ private const val DARK_SCHEME = "Lcom/chess/designsystem/tokens/StandardChessCom
 /** 0.3f, the strength of the redesign's background shade. */
 private const val SHADE_ALPHA = 0x3e99999a
 
-/** Background colours of the dark scheme and the role Amoled gives each (see Amoled.java). */
+/**
+ * Background colours of the dark scheme and the role Amoled gives each (see Amoled.java).
+ * 4.10.36 dropped bgSurface's getter (the field is still assigned bgPrimary's token in the
+ * constructor but nothing reads it), so it is not hooked here.
+ */
 private val ROLES = mapOf(
-    "bgPrimary" to 0, "bgSurface" to 0, "bgOpaque" to 0, "bgOpaqueLighter" to 0,
+    "bgPrimary" to 0, "bgOpaque" to 0, "bgOpaqueLighter" to 0,
     "bgSecondary" to 1, "bgSecondaryAlt" to 1, "bgContainerDark" to 1,
     "bgTertiary" to 2,
     "bgQuaternary" to 3,
@@ -35,10 +41,10 @@ private val ROLES = mapOf(
 )
 
 @Suppress("unused")
-val amoledPatch = bytecodePatch(
+val amoledPatch = patch(
     name = "AMOLED black",
     description = "Pure black backgrounds instead of chess.com's dark grey, in the newer and the " +
-        "older screens. Switch it in Quwi's Patches (then restart the app).",
+        "older screens. Switch it in hyzor's Patches (then restart the app).",
 ) {
     compatibleWith(Constants.COMPATIBILITY)
 
@@ -98,9 +104,9 @@ val amoledPatch = bytecodePatch(
         val shade = mutableClassDefBy(shadeClass).methods.single {
             it.name == shadeMethod.name && it.parameterTypes == shadeMethod.parameterTypes && it.returnType == "V"
         }
-        // 4.10.18 keeps the shade in a private helper of the modifier; 4.10.23 inlined it into
-        // the modifier's draw method, which draws the screen's content after the gradient.
-        // Skipping that whole method hides the content, so only skip the gradient there.
+        // The shade is inlined into the modifier's draw method, which draws the screen's content
+        // after the gradient. Skipping that whole method hides the content, so only skip the
+        // gradient and then draw the content.
         val scopeType = shadeMethod.parameterTypes.single().toString()
         val drawContent = shadeMethod.implementation!!.instructions.asSequence()
             .mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }
@@ -124,17 +130,15 @@ val amoledPatch = bytecodePatch(
             ExternalLabel("morphe_shade", shade.getInstruction(0)),
         )
 
-        // The theme background drawn behind the screens (a picture or a colour): black.
-        // 4.10.18: background(Background, Context); 4.10.23: a static helper with the
-        // manager as its first parameter.
-        val backgroundMethods = mutableClassDefBy("Lcom/chess/themes/ThemeBackgroundManagerImpl;").methods.filter {
-            val types = it.parameterTypes.map { type -> type.toString() }
-            it.returnType == "Landroid/graphics/drawable/Drawable;" &&
+        // The theme background drawn behind the screens (a picture or a colour): black. The
+        // static helper takes the manager as its first parameter.
+        mutableClassDefBy("Lcom/chess/themes/ThemeBackgroundManagerImpl;").methods.single { method ->
+            val types = method.parameterTypes.map { type -> type.toString() }
+            method.returnType == "Landroid/graphics/drawable/Drawable;" &&
                 types.size >= 2 &&
                 types[types.size - 2] == "Lcom/chess/themes/CurrentTheme\$Background;" &&
                 types.last() == "Landroid/content/Context;"
-        }
-        (backgroundMethods.singleOrNull { it.parameterTypes.size == 2 } ?: backgroundMethods.single()).apply {
+        }.apply {
             instructions.withIndex().filter { it.value.opcode == Opcode.RETURN_OBJECT }.map { it.index }.reversed()
                 .forEach { index ->
                     val register = getInstruction<OneRegisterInstruction>(index).registerA
